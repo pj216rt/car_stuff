@@ -13,6 +13,9 @@ Why this exists alongside plot.py:
 Run:  py dashboard.py
 """
 
+import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import matplotlib.dates as mdates
@@ -21,9 +24,10 @@ from matplotlib.ticker import FuncFormatter
 
 # ---------------------------------------------------------------- config
 
-WORKBOOK = "J:/Nissan Stuff/Car_Expenses.xlsx"
-OUT_PNG = "J:/Nissan Stuff/dashboard.png"
-SHOW = True
+HERE = Path(__file__).resolve().parent
+WORKBOOK = HERE / "Car_Expenses.xlsx"
+OUT_PNG = HERE / "dashboard.png"
+SHOW = "--no-show" not in sys.argv
 
 # Gas was not logged until 2026-02. Any cost/mile number spanning the earlier
 # years is therefore missing its largest component; panels that would imply
