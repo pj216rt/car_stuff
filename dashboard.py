@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.dates as mdates
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
 from matplotlib.ticker import FuncFormatter
 
 # ---------------------------------------------------------------- config
@@ -43,13 +44,15 @@ BAD_ODOMETER = [(pd.Timestamp("2022-04-27"), 67091)]
 
 OIL_CHANGE_INTERVAL = 5000  # guideline, miles
 
-# Header and footer are placed in inches from the figure edge, so adding a
-# panel row (taller figure) doesn't stretch the gaps between the KPI lines.
-FIG_W, FIG_H = 15, 14.5
+# Card layout, all in inches. The figure height follows from the rows.
+FIG_W = 15
+MARGIN, GUTTER = 0.4, 0.22
+KPI_TOP, KPI_H = 1.15, 1.18
+ROW_H = [3.9, 3.6, 3.7, 3.1]
+FIG_H = KPI_TOP + KPI_H + sum(ROW_H) + GUTTER * len(ROW_H) + 0.55
 
-
-def from_top(inches):
-    return 1 - inches / FIG_H
+# Segoe UI ships with Windows; elsewhere fall back to matplotlib's own font.
+plt.rcParams["font.family"] = ["Segoe UI", "DejaVu Sans"]
 
 # ---------------------------------------------------------------- palette
 # Documented data-viz palette, light mode. Categorical slots assigned in fixed
@@ -57,11 +60,14 @@ def from_top(inches):
 # (protan), worst normal-vision dE 19.6. Three hues land under 3:1 against the
 # surface, so the direct value labels below are mandatory, not decorative.
 
-SURFACE = "#fcfcfb"
+PAGE = "#f3f3f0"
+CARD = "#ffffff"
 INK = "#0b0b0b"
 INK_2 = "#52514e"
-INK_MUTED = "#8a8984"
+INK_MUTED = "#6f6e69"
 GRID = "#e6e5e1"
+AXIS = "#c4c3bd"
+SHADE = "#f3f3f0"
 
 S1_BLUE = "#2a78d6"
 S2_ORANGE = "#eb6834"
@@ -69,6 +75,7 @@ S3_AQUA = "#1baf7a"
 S4_YELLOW = "#eda100"
 S5_MAGENTA = "#e87ba4"
 DEEMPHASIS = "#bdbcb6"
+NEUTRAL = "#77766f"  # dark enough to carry white value labels
 CRITICAL = "#e34948"
 
 CAT_ORDER = ["Gas", "Oil Change", "Repair & Maintenance", "Car Wash", "Registration"]
@@ -210,59 +217,113 @@ def fuel_log(df):
     return gas
 
 
+# ---------------------------------------------------------------- layout
+# Everything is placed in inches from the top-left corner, so changing one
+# card's height never stretches the text or corners of another.
+
+def fig_rect(x, top, w, h):
+    """Inches from top-left -> the figure-fraction rect matplotlib wants."""
+    return [x / FIG_W, 1 - (top + h) / FIG_H, w / FIG_W, h / FIG_H]
+
+
+def fig_text(fig, x, top, text, **kw):
+    # Two dollar signs in one string would otherwise be typeset as math.
+    return fig.text(x / FIG_W, 1 - top / FIG_H, text.replace("$", r"\$"), **kw)
+
+
+def card(fig, x, top, w, h):
+    """White rounded card. Drawn in inches so the corners stay circular."""
+    fig.add_artist(FancyBboxPatch(
+        (x, FIG_H - top - h), w, h, boxstyle="round,pad=0,rounding_size=0.1",
+        transform=fig.dpi_scale_trans, facecolor=CARD, edgecolor=GRID,
+        linewidth=0.8, zorder=-1))
+
+
+def chart_card(fig, x, top, w, h, head=0.95, foot=0.42, left=0.75):
+    """A card holding one chart. `head` leaves room for title and subtitle."""
+    card(fig, x, top, w, h)
+    ax = fig.add_axes(fig_rect(x + left, top + head, w - left - 0.3, h - head - foot))
+    ax.set_facecolor(CARD)
+    for side in ("top", "right", "left"):
+        ax.spines[side].set_visible(False)
+    ax.spines["bottom"].set_color(AXIS)
+    ax.tick_params(colors=INK_2, labelsize=9, length=0, pad=5)
+    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.card_xy = (x + 0.25, top)
+    return ax
+
+
+def heading(ax, title, subtitle):
+    """Title states the finding; subtitle says what is plotted."""
+    x, top = ax.card_xy
+    fig_text(ax.figure, x, top + 0.38, title, fontsize=13, color=INK, weight="bold")
+    fig_text(ax.figure, x, top + 0.62, subtitle, fontsize=9, color=INK_MUTED)
+
+
+def legend_row(ax, ncol):
+    ax.legend(fontsize=9, frameon=False, loc="lower left", ncol=ncol,
+              bbox_to_anchor=(-0.01, 1.0), borderaxespad=0.2, handlelength=1.0,
+              handleheight=0.8, columnspacing=1.4, labelcolor=INK_2)
+
+
+def backing(pad=1.5):
+    """Card-coloured box so a line never strikes through its own label."""
+    return dict(facecolor=CARD, edgecolor="none", pad=pad)
+
+
 # ---------------------------------------------------------------- panels
 
-def style(ax):
-    ax.set_facecolor(SURFACE)
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
-    for side in ("left", "bottom"):
-        ax.spines[side].set_color(GRID)
-    ax.tick_params(colors=INK_2, labelsize=8, length=3, color=GRID)
-    ax.grid(True, color=GRID, linewidth=0.8, alpha=0.9)
-    ax.set_axisbelow(True)
+def shade_unlogged_fuel(ax, d):
+    pre = d[d["Date"] < FUEL_TRACKING_BEGINS]
+    if len(pre):
+        ax.axvspan(d["Odo"].min(), pre["Odo"].max(), color=SHADE, linewidth=0, zorder=0)
 
 
 def panel_cumulative(ax, df):
-    """Headline: running cost accumulating over mileage, all 6.5 years."""
-    style(ax)
+    """Headline: running cost accumulating over mileage, the full history."""
     d = df[~df["IsPurchase"]].dropna(subset=["Odo"])
-
-    pre = d[d["Date"] < FUEL_TRACKING_BEGINS]
-    if len(pre):
-        ax.axvspan(d["Odo"].min(), pre["Odo"].max(), color=GRID, alpha=0.55, zorder=0)
-        ax.text(d["Odo"].min() + 1200, d["CumRunning"].max() * 0.95,
-                "fuel not logged in this era\ncost/mile here is understated",
-                fontsize=8, color=INK_MUTED, va="top", linespacing=1.5)
+    shade_unlogged_fuel(ax, d)
+    ax.text(d["Odo"].min() + 700, d["CumRunning"].max() * 1.04, "Gas not logged",
+            fontsize=9, color=INK_MUTED, va="top")
 
     ax.plot(arr(d["Odo"]), arr(d["CumRunning"]), color=S1_BLUE, linewidth=2,
-            marker="o", markersize=4.5, markerfacecolor=S1_BLUE,
-            markeredgecolor=SURFACE, markeredgewidth=1.2, zorder=3)
+            marker="o", markersize=5, markerfacecolor=S1_BLUE,
+            markeredgecolor=CARD, markeredgewidth=1.2, zorder=3)
 
     # Name only the expensive events - a label on every point is noise.
-    for _, r in d.nlargest(4, "Amount").iterrows():
+    big = d.nlargest(4, "Amount").sort_values("Odo")
+    gap = big["Odo"].shift(-1) - big["Odo"]
+    crowded = gap < (d["Odo"].max() - d["Odo"].min()) * 0.05
+    for i, r in big.iterrows():
         note = r["SubCategory"] if pd.notna(r["SubCategory"]) else r["Group"]
         ax.annotate("${:,.0f}  {}".format(r["Amount"], note),
-                    xy=(r["Odo"], r["CumRunning"]), xytext=(9, -15),
-                    textcoords="offset points", fontsize=7.5, color=INK_2,
+                    xy=(r["Odo"], r["CumRunning"]), xytext=(-12, 12) if crowded[i] else (12, -17),
+                    ha="right" if crowded[i] else "left",
+                    textcoords="offset points", fontsize=9, color=INK_2,
                     arrowprops=dict(arrowstyle="-", color=INK_MUTED, linewidth=0.7))
 
     last = d.iloc[-1]
     ax.annotate("${:,.0f}".format(last["CumRunning"]),
-                xy=(last["Odo"], last["CumRunning"]), xytext=(6, 7),
-                textcoords="offset points", fontsize=10.5, color=INK, weight="bold")
+                xy=(last["Odo"], last["CumRunning"]), xytext=(8, 0),
+                textcoords="offset points", fontsize=12, color=INK,
+                weight="bold", va="center")
 
-    ax.set_title("Running cost accumulates with mileage", fontsize=11,
-                 color=INK, weight="bold", loc="left", pad=8)
-    ax.set_xlabel("Odometer (miles)", fontsize=8.5, color=INK_2)
-    ax.set_ylabel("Cumulative running cost", fontsize=8.5, color=INK_2)
+    lo, hi = d["Odo"].min(), d["Odo"].max()
+    ax.set_xlim(lo - (hi - lo) * 0.015, hi + (hi - lo) * 0.07)
+    ax.set_ylim(0, d["CumRunning"].max() * 1.1)
+    top = d["Amount"].max()
+    heading(ax, "The biggest bill, ${:,.0f}, is {:.0%} of all running costs".format(
+                top, top / d["Amount"].sum()),
+            "Cumulative spend, purchase excluded. Costs in the shaded stretch are "
+            "understated because gas was not logged.")
+    ax.set_xlabel("Odometer (miles)", fontsize=9, color=INK_2)
     ax.xaxis.set_major_formatter(thousands)
     ax.yaxis.set_major_formatter(dollars)
 
 
 def panel_by_category(ax, df):
     """Part-to-whole per year: stacked bars, totals labelled."""
-    style(ax)
     d = df[~df["IsPurchase"]].copy()
     d["Year"] = d["Date"].dt.year
     piv = (d.pivot_table(index="Year", columns="Group", values="Amount", aggfunc="sum")
@@ -272,27 +333,27 @@ def panel_by_category(ax, df):
     bottom = np.zeros(len(piv))
     for cat in CAT_ORDER:
         vals = piv[cat].to_numpy()
-        # A 2px surface-coloured edge keeps stacked segments from bleeding together.
+        # Keep this edge thin: at 2pt it completely hid a $35 segment in 2025.
         ax.bar(years, vals, bottom=bottom, color=CAT_COLOR[cat], label=cat,
-               width=0.68, edgecolor=SURFACE, linewidth=2, zorder=3)
+               width=0.62, edgecolor=CARD, linewidth=0.7, zorder=3)
         bottom += vals
 
     for x, total in zip(years, bottom):
         ax.text(x, total + bottom.max() * 0.025, "${:,.0f}".format(total),
-                ha="center", fontsize=8, color=INK, weight="bold")
+                ha="center", fontsize=9.5, color=INK, weight="bold")
 
-    ax.set_ylim(0, bottom.max() * 1.3)
-    ax.set_title("Where the money went, by year", fontsize=11, color=INK,
-                 weight="bold", loc="left", pad=8)
-    ax.set_ylabel("Spend (excl. purchase)", fontsize=8.5, color=INK_2)
+    ax.set_ylim(0, bottom.max() * 1.12)
+    latest = piv.iloc[-1]
+    heading(ax, "{} is {:.0%} of {} spending".format(
+                latest.idxmax(), latest.max() / latest.sum(), piv.index[-1]),
+            "Spend per year, purchase excluded. Gas was logged only from {:%b %Y}, so "
+            "earlier years look cheaper.".format(FUEL_TRACKING_BEGINS))
     ax.yaxis.set_major_formatter(dollars)
-    ax.legend(fontsize=7.5, frameon=False, loc="upper left", ncol=2,
-              handlelength=1.1, columnspacing=1.0).set_zorder(5)
+    legend_row(ax, ncol=len(CAT_ORDER))
 
 
 def panel_monthly_miles(ax, df):
     """Emphasis chart: the tracked era in accent, interpolated past in gray."""
-    style(ax)
     miles = monthly_miles(df)
     if miles.empty:
         return
@@ -300,214 +361,255 @@ def panel_monthly_miles(ax, df):
     # matplotlib 3.4 puts a numpy datetime64 array on the axis as raw
     # nanoseconds, which lands the bars far off-scale. Convert to date numbers.
     x = mdates.date2num(miles.index.to_pydatetime())
-    ax.bar(x[~tracked], arr(miles[~tracked]), width=26, color=DEEMPHASIS,
-           label="interpolated across sparse readings", zorder=3)
-    ax.bar(x[tracked], arr(miles[tracked]), width=26, color=S1_BLUE,
-           label="densely tracked (2026)", zorder=3)
+    ax.bar(x[tracked], arr(miles[tracked]), width=25, align="edge", color=S1_BLUE,
+           label="Tracked closely", zorder=3)
+    ax.bar(x[~tracked], arr(miles[~tracked]), width=25, align="edge", color=DEEMPHASIS,
+           label="Estimated between sparse readings", zorder=3)
     ax.xaxis_date()
+    ax.xaxis.set_major_locator(mdates.YearLocator())
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
 
     pace = current_pace(df) * 30.44
-    ax.axhline(pace, color=INK_MUTED, linewidth=1, linestyle="--", zorder=4)
-    ax.text(x[0], pace, " {:,.0f} mi/mo current pace".format(pace),
-            fontsize=7.5, color=INK_2, va="bottom", ha="left")
+    ax.axhline(pace, color=INK_2, linewidth=1, linestyle="--", zorder=4)
+    # Sit the label over the lowest year of bars, where it has clear space.
+    quiet = miles.rolling(12, center=True).max().idxmin()
+    if pd.isna(quiet):
+        quiet = miles.index[0]
+    ax.annotate("Current pace {:,.0f}".format(pace),
+                xy=(mdates.date2num(quiet.to_pydatetime()), pace), xytext=(0, 5),
+                textcoords="offset points", fontsize=9, color=INK_2, ha="center")
 
-    ax.set_ylim(0, miles.max() * 1.32)
-    ax.set_title("Miles driven per month", fontsize=11, color=INK,
-                 weight="bold", loc="left", pad=8)
-    ax.set_ylabel("Miles", fontsize=8.5, color=INK_2)
+    ax.set_ylim(0, miles.max() * 1.1)
+    peak = miles[tracked] if tracked.any() else miles
+    heading(ax, "{:%B %Y} was the busiest month, about {:,.0f} miles".format(
+                peak.idxmax(), peak.max()),
+            "Miles driven per month, spread evenly between odometer readings.")
     ax.yaxis.set_major_formatter(thousands)
-    ax.legend(fontsize=7.5, frameon=False, loc="upper left")
+    legend_row(ax, ncol=2)
 
 
 def panel_oil(ax, df):
     """Oil-change intervals against the guideline, including the open one."""
-    style(ax)
     all_oc = oil_changes(df)
     oc = all_oc.dropna(subset=["Interval"])
 
     labels = [d.strftime("%b %Y") + (" *" if e else "")
               for d, e in zip(oc["Date"], oc["Estimated"])]
     vals = list(oc["Interval"])
-    colors = [CRITICAL if v > OIL_CHANGE_INTERVAL else S2_ORANGE for v in vals]
+    late = sum(v > OIL_CHANGE_INTERVAL for v in vals)
 
     # The interval still running: last logged change -> current odometer.
-    open_miles = df["Odo"].max() - all_oc.iloc[-1]["Odo"]
-    labels.append("now (open)")
-    vals.append(open_miles)
-    colors.append(CRITICAL if open_miles > OIL_CHANGE_INTERVAL else S2_ORANGE)
+    labels.append("Since {:%b %d}".format(all_oc.iloc[-1]["Date"]))
+    vals.append(open_oil_miles(df))
+    colors = [CRITICAL if v > OIL_CHANGE_INTERVAL else NEUTRAL for v in vals]
 
-    bars = ax.barh(range(len(vals)), vals, color=colors, height=0.62, zorder=3)
-    bars[-1].set_hatch("///")
-    bars[-1].set_edgecolor(SURFACE)
-    if oc["Estimated"].any():
-        ax.text(0, len(vals) - 0.15, "* odometer estimated for this interval",
-                fontsize=7, color=INK_MUTED, va="top", zorder=5,
-                bbox=dict(facecolor=SURFACE, edgecolor="none", pad=1.5))
+    bars = ax.barh(range(len(vals)), vals, color=colors, height=0.68, zorder=3)
+    bars[-1].set_hatch("////")
+    bars[-1].set_edgecolor(CARD)
+    bars[-1].set_linewidth(0)
 
-    ax.axvline(OIL_CHANGE_INTERVAL, color=INK_2, linewidth=1.2,
-               linestyle="--", zorder=4)
-    # Surface-coloured box so the guideline doesn't strike through its own label.
-    ax.text(OIL_CHANGE_INTERVAL, -0.85, "{:,}-mi guideline".format(OIL_CHANGE_INTERVAL),
-            fontsize=7.5, color=INK_2, ha="center", zorder=5,
-            bbox=dict(facecolor=SURFACE, edgecolor="none", pad=1.5))
+    ax.plot([OIL_CHANGE_INTERVAL] * 2, [-0.45, len(vals) - 0.4], color=INK,
+            linewidth=1.2, linestyle="--", zorder=4)
+    ax.text(OIL_CHANGE_INTERVAL, -0.75, "{:,}-mile guideline".format(OIL_CHANGE_INTERVAL),
+            fontsize=9, color=INK_2, ha="center", va="center", zorder=5, bbox=backing())
 
+    # Each value goes inside its bar end, or just outside when it would not fit
+    # or would land on the guideline. The hatched bar prefers outside, for contrast.
+    pad = max(vals) * 0.008
+    room = max(vals) * 0.09  # width of a value label
     for i, v in enumerate(vals):
-        label = "{:,.0f}".format(v)
-        # The open bar can be ~0 right after a service; a bare "0" reads as missing.
-        if i == len(vals) - 1:
-            label += "  since {:%b %d}".format(all_oc.iloc[-1]["Date"])
-        ax.text(v + max(vals) * 0.015, i, label, va="center",
-                fontsize=7.5, color=INK)
+        is_open = i == len(vals) - 1
+        hits_inside = v - room < OIL_CHANGE_INTERVAL < v
+        hits_outside = v <= OIL_CHANGE_INTERVAL < v + room
+        inside = v > room and not hits_inside and (not is_open or hits_outside)
+        ax.text(v - pad if inside else v + pad, i, "{:,.0f}".format(v),
+                va="center", ha="right" if inside else "left", fontsize=9,
+                weight="bold", zorder=6,
+                color=CARD if inside and not is_open else INK,
+                bbox=backing(1) if inside and is_open else None)
 
     ax.set_yticks(range(len(labels)))
-    ax.set_yticklabels(labels, fontsize=7.5)
-    ax.set_ylim(len(vals) + 0.35, -1.3)
-    ax.set_xlim(0, max(vals) * 1.16)
-    ax.set_title("Miles between oil changes", fontsize=11, color=INK,
-                 weight="bold", loc="left", pad=8)
-    ax.set_xlabel("Miles", fontsize=8.5, color=INK_2)
+    ax.set_yticklabels(labels)
+    ax.set_ylim(len(vals) - 0.4, -1.2)
+    ax.set_xlim(0, max(vals) * 1.03)
+    heading(ax, "{} of {} oil changes ran past {:,} miles".format(
+                late, len(oc), OIL_CHANGE_INTERVAL),
+            "Miles since the previous change. Red is over the guideline, hatched is still "
+            "running, * uses an estimated odometer.")
     ax.xaxis.set_major_formatter(thousands)
-    ax.grid(axis="y", visible=False)
+    ax.grid(False, axis="y")
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
 
 
 def panel_cost_per_mile(ax, df):
     """Trailing cost per mile, fuel and non-fuel kept separate and honest."""
-    style(ax)
     d = df[~df["IsPurchase"]].dropna(subset=["Odo"]).copy()
     d = d[d["MilesOwned"] > 0]
 
     allin = d["Amount"].fillna(0).cumsum() / d["MilesOwned"]
     nonfuel = d["Amount"].where(d["Group"] != "Gas", 0).fillna(0).cumsum() / d["MilesOwned"]
-
-    pre = d[d["Date"] < FUEL_TRACKING_BEGINS]
-    if len(pre):
-        ax.axvspan(d["Odo"].min(), pre["Odo"].max(), color=GRID, alpha=0.55, zorder=0)
+    shade_unlogged_fuel(ax, d)
 
     # Before fuel was logged the two series are identical by construction, so
-    # the blue line would sit hidden under the orange one and read as a glitch.
-    # Draw it only where it actually diverges, and say why.
+    # draw the blue line only where it actually diverges.
     split = d["Date"] >= FUEL_TRACKING_BEGINS
     ax.plot(arr(d.loc[split, "Odo"]), arr(allin[split]), color=S1_BLUE,
-            linewidth=2, label="all logged costs", zorder=4)
-    ax.plot(arr(d["Odo"]), arr(nonfuel), color=S2_ORANGE, linewidth=2,
-            label="non-fuel only", zorder=3)
-    ax.text(d["Odo"].min(), ax.get_ylim()[1] * 0.02,
-            " the two series only separate once fuel starts being logged",
-            fontsize=7, color=INK_MUTED, va="bottom")
+            linewidth=2, zorder=4)
+    ax.plot(arr(d["Odo"]), arr(nonfuel), color=S2_ORANGE, linewidth=2, zorder=3)
 
-    for series, color in ((allin, S1_BLUE), (nonfuel, S2_ORANGE)):
-        ax.annotate("${:.3f}".format(series.iloc[-1]),
-                    xy=(d["Odo"].iloc[-1], series.iloc[-1]), xytext=(5, 0),
-                    textcoords="offset points", fontsize=8.5, color=color,
-                    weight="bold", va="center")
+    end = d["Odo"].iloc[-1]
+    for series, color, name in ((allin, S1_BLUE, "with gas"),
+                                (nonfuel, S2_ORANGE, "without gas")):
+        ax.plot([end], [series.iloc[-1]], marker="o", markersize=7, color=color,
+                markeredgecolor=CARD, markeredgewidth=1.2, zorder=5)
+        ax.annotate("${:.3f}\n{}".format(series.iloc[-1], name),
+                    xy=(end, series.iloc[-1]), xytext=(8, 0),
+                    textcoords="offset points", fontsize=9, color=INK, va="center")
 
-    ax.set_title("Trailing cost per mile", fontsize=11, color=INK,
-                 weight="bold", loc="left", pad=8)
-    ax.set_xlabel("Odometer (miles)", fontsize=8.5, color=INK_2)
-    ax.set_ylabel("$ per mile", fontsize=8.5, color=INK_2)
+    lo = d["Odo"].min()
+    ax.set_xlim(lo - (end - lo) * 0.02, end + (end - lo) * 0.17)
+    ax.set_ylim(0, max(allin.max(), nonfuel.max()) * 1.12)
+    ax.set_xticks([t for t in range(0, int(end) + 1, 10000) if t >= lo])
+    ax.text(lo + 700, ax.get_ylim()[1] * 0.97, "Gas not logged",
+            fontsize=9, color=INK_MUTED, va="top")
+    heading(ax, "Logged gas lifts cost per mile from ${:.3f} to ${:.3f}".format(
+                nonfuel.iloc[-1], allin.iloc[-1]),
+            "Total spend so far / miles owned, purchase excluded. True cost is higher: "
+            "early gas is missing.")
+    ax.set_xlabel("Odometer (miles)", fontsize=9, color=INK_2)
     ax.xaxis.set_major_formatter(thousands)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: "${:.2f}".format(v)))
-    # Upper right sat on top of the 2026 lines; the early years leave room here.
-    ax.legend(fontsize=7.5, frameon=False, loc="upper left")
 
 
-def fuel_axes(ax, df):
+def fuel_axes(ax, fl):
     """Shared frame for the two fuel panels: same date span, so they read as a pair."""
-    style(ax)
-    start = FUEL_TRACKING_BEGINS - pd.Timedelta(days=5)
-    end = df["Date"].max() + pd.Timedelta(days=12)
-    ax.set_xlim(mdates.date2num(start.to_pydatetime()),
-                mdates.date2num(end.to_pydatetime()))
+    dates = fl.loc[fl["Gallons"].notna(), "Date"]
+    start = dates.min() if len(dates) else FUEL_TRACKING_BEGINS
+    end = dates.max() if len(dates) else fl["Date"].max()
+    if pd.isna(end) or end <= start:
+        end = start + pd.Timedelta(days=30)
+    span = end - start
+    # The extra room on the right holds the latest-value label.
+    ax.set_xlim(mdates.date2num((start - span * 0.04).to_pydatetime()),
+                mdates.date2num((end + span * 0.14).to_pydatetime()))
     ax.xaxis_date()
-    ax.xaxis.set_major_locator(mdates.MonthLocator())
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %Y"))
+    locator = mdates.AutoDateLocator(minticks=3, maxticks=8)
+    ax.xaxis.set_major_locator(locator)
+    ax.xaxis.set_major_formatter(mdates.ConciseDateFormatter(locator, show_offset=False))
 
 
-def fuel_points(ax, fl, col, fmt, title, ylabel, pooled=None, pooled_label=""):
-    """One series of per-fill dots; sparse by design until gallons pile up."""
-    ax.set_title(title, fontsize=11, color=INK, weight="bold", loc="left", pad=8)
-    ax.set_ylabel(ylabel, fontsize=8.5, color=INK_2)
+def fuel_points(ax, fl, col, fmt, average_fmt, average):
+    """One series of per-fill dots against its pooled average."""
     pts = fl.dropna(subset=[col])
     if pts.empty:
-        ax.text(0.5, 0.5, "no fill-ups with gallons logged yet",
+        ax.text(0.5, 0.5, "No fill-ups with gallons logged yet",
                 transform=ax.transAxes, ha="center", va="center",
-                fontsize=9, color=INK_MUTED)
+                fontsize=10, color=INK_MUTED)
         ax.set_yticks([])
         return
 
     x = mdates.date2num(pts["Date"].dt.to_pydatetime())
     y = arr(pts[col])
-    ax.plot(x, y, color=S1_BLUE, linewidth=2, marker="o", markersize=6,
-            markerfacecolor=S1_BLUE, markeredgecolor=SURFACE,
+    ax.plot(x, y, color=S1_BLUE, linewidth=2, marker="o", markersize=7,
+            markerfacecolor=S1_BLUE, markeredgecolor=CARD,
             markeredgewidth=1.2, zorder=3)
 
     lo, hi = y.min(), y.max()
-    pad = max((hi - lo) * 0.35, hi * 0.15)
+    pad = max((hi - lo) * 0.2, hi * 0.05)
     ax.set_ylim(max(0, lo - pad), hi + pad)
 
-    if pooled is not None and len(pts) >= 2:
-        ax.axhline(pooled, color=INK_MUTED, linewidth=1, linestyle="--", zorder=2)
-        ax.text(ax.get_xlim()[0], pooled, " " + pooled_label.format(pooled),
-                fontsize=7.5, color=INK_2, va="bottom", ha="left")
+    if len(pts) >= 2:
+        ax.axhline(average, color=INK_MUTED, linewidth=1, linestyle="--", zorder=2)
+        # Label at the left edge, on whichever side the first point is not.
+        above = y[0] < average
+        ax.annotate(average_fmt.format(average), xy=(ax.get_xlim()[0], average),
+                    xytext=(4, 5 if above else -5), textcoords="offset points",
+                    fontsize=9, color=INK_2, va="bottom" if above else "top",
+                    zorder=2.5, bbox=backing(1))
 
-    ax.annotate(fmt.format(y[-1]), xy=(x[-1], y[-1]), xytext=(-8, 8),
-                textcoords="offset points", fontsize=10, color=INK,
-                weight="bold", ha="right")
-
-    first = pts["Date"].min()
-    ax.text(0.01, 0.04,
-            "{} fill-up{} with gallons, logged from {:%b %d}; earlier fills "
-            "have none".format(len(pts), "" if len(pts) == 1 else "s", first),
-            transform=ax.transAxes, fontsize=7, color=INK_MUTED, va="bottom")
+    ax.annotate(fmt.format(y[-1]), xy=(x[-1], y[-1]), xytext=(9, 0),
+                textcoords="offset points", fontsize=11, color=INK,
+                weight="bold", va="center")
 
 
 def panel_price_per_gallon(ax, df):
-    fuel_axes(ax, df)
     fl = fuel_log(df)
+    fuel_axes(ax, fl)
     g = fl.dropna(subset=["PricePerGal"])
-    pooled = g["Amount"].sum() / g["Gallons"].sum() if len(g) else None
-    fuel_points(ax, fl, "PricePerGal", "${:.2f}/gal", "Price paid per gallon",
-                "$ per gallon", pooled, "${:.2f}/gal average, weighted by gallons")
+    average = g["Amount"].sum() / g["Gallons"].sum() if len(g) else None
+    fuel_points(ax, fl, "PricePerGal", "${:.2f}", "Average ${:.2f}", average)
+    title = "Price paid per gallon"
+    if len(g) >= 2:
+        last = g["PricePerGal"].iloc[-1]
+        title = "The last fill-up cost ${:.2f} a gallon, {} average".format(
+            last, "below" if last < average else "above")
+    heading(ax, title, "Price per gallon at each fill-up; average is weighted by gallons."
+                       + since(g))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: "${:.2f}".format(v)))
 
 
 def panel_mpg(ax, df):
-    fuel_axes(ax, df)
     fl = fuel_log(df)
+    fuel_axes(ax, fl)
     m = fl.dropna(subset=["MPG"])
-    pooled = m["Interval"].sum() / m["Gallons"].sum() if len(m) else None
-    fuel_points(ax, fl, "MPG", "{:.1f} mpg", "Fuel economy, fill to fill",
-                "Miles per gallon", pooled, "{:.1f} mpg pooled (total miles / total gallons)")
+    average = pooled_mpg(df)
+    fuel_points(ax, fl, "MPG", "{:.1f}", "Average {:.1f}", average)
+    heading(ax, "Fuel economy averages {:.1f} mpg over {} fill-ups".format(average, len(m))
+                if len(m) >= 2 else "Fuel economy",
+            "Miles per gallon, fill to fill. Single points are exact only when the tank "
+            "is topped off.")
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: "{:.0f}".format(v)))
-    ax.text(0.99, 0.96, "exact only when each fill tops off the tank",
-            transform=ax.transAxes, fontsize=7, color=INK_MUTED,
-            ha="right", va="top")
 
 
-def kpi_row(fig, df):
+def since(pts):
+    return " Gallons logged since {:%b %Y}.".format(pts["Date"].min()) if len(pts) else ""
+
+
+def pooled_mpg(df):
+    """Total miles / total gallons, or None until gallons are logged."""
+    m = fuel_log(df).dropna(subset=["MPG"])
+    return m["Interval"].sum() / m["Gallons"].sum() if len(m) else None
+
+
+def open_oil_miles(df):
+    """Miles driven since the last logged oil change."""
+    return df["Odo"].max() - oil_changes(df).iloc[-1]["Odo"]
+
+
+def kpi_row(fig, df, top, h):
     """Headline figures as text. A single number is not a chart."""
     purchase = df.loc[df["IsPurchase"], "Amount"].sum()
     running = df.loc[~df["IsPurchase"], "Amount"].sum()
     miles = df["Odo"].max() - df["Odo"].min()
     years = (df["Date"].max() - df["Date"].min()).days / 365.25
-
     rate = current_pace(df)
+    mpg = pooled_mpg(df)
+    oil_left = OIL_CHANGE_INTERVAL - open_oil_miles(df)
 
     tiles = [
-        ("MILES DRIVEN", "{:,.0f}".format(miles),
+        ("Miles driven", "{:,.0f}".format(miles),
          "over {:.1f} years of ownership".format(years)),
-        ("RUNNING COST", "${:,.0f}".format(running),
+        ("Running cost", "${:,.0f}".format(running),
          "excludes the ${:,.0f} purchase".format(purchase)),
-        ("ALL-IN PER MILE", "${:.3f}".format((purchase + running) / miles),
+        ("All-in cost per mile", "${:.3f}".format((purchase + running) / miles),
          "purchase included"),
-        ("CURRENT PACE", "{:,.0f} mi/mo".format(rate * 30.44),
+        ("Current pace", "{:,.0f} mi/mo".format(rate * 30.44),
          "about {:,.0f} mi/yr".format(rate * 365.25)),
+        ("Fuel economy", "{:.1f} mpg".format(mpg) if mpg else "\u2013",
+         "total miles / total gallons" if mpg else "no gallons logged yet"),
+        ("Next oil change", "{:,.0f} mi".format(abs(oil_left)),
+         "left of {:,}".format(OIL_CHANGE_INTERVAL) if oil_left >= 0
+         else "overdue by this much"),
     ]
+    w = (FIG_W - 2 * MARGIN - (len(tiles) - 1) * GUTTER) / len(tiles)
     for i, (label, value, sub) in enumerate(tiles):
-        x = 0.06 + i * 0.235
-        fig.text(x, from_top(0.52), label, fontsize=8, color=INK_MUTED)
-        fig.text(x, from_top(1.06), value, fontsize=22, color=INK, weight="bold")
-        fig.text(x, from_top(1.29), sub, fontsize=7.5, color=INK_2)
+        x = MARGIN + i * (w + GUTTER)
+        card(fig, x, top, w, h)
+        overdue = label == "Next oil change" and oil_left < 0
+        fig_text(fig, x + 0.2, top + 0.32, label, fontsize=9.5, color=INK_2)
+        fig_text(fig, x + 0.2, top + 0.73, value, fontsize=21, weight="bold",
+                 color=CRITICAL if overdue else INK)
+        fig_text(fig, x + 0.2, top + 0.98, sub, fontsize=8.5, color=INK_MUTED)
 
 
 # ---------------------------------------------------------------- report
@@ -546,33 +648,35 @@ def table_view(df):
 def main():
     df = load()
 
-    fig = plt.figure(figsize=(FIG_W, FIG_H), facecolor=SURFACE)
-    gs = fig.add_gridspec(4, 2, height_ratios=[1.15, 1, 1, 0.9],
-                          left=0.065, right=0.96, top=from_top(1.78),
-                          bottom=0.78 / FIG_H, hspace=0.42, wspace=0.20)
-
-    fig.text(0.06, from_top(0.21), "Nissan \u2014 cost of ownership", fontsize=15,
+    fig = plt.figure(figsize=(FIG_W, FIG_H), facecolor=PAGE)
+    fig_text(fig, MARGIN, 0.62, "Nissan cost of ownership", fontsize=21,
              color=INK, weight="bold")
-    kpi_row(fig, df)
+    fig_text(fig, MARGIN, 0.9, "{:%b %Y} to {:%b %d, %Y}".format(
+                 df["Date"].min(), df["Date"].max()), fontsize=10.5, color=INK_2)
+    kpi_row(fig, df, top=KPI_TOP, h=KPI_H)
 
-    panel_cumulative(fig.add_subplot(gs[0, :]), df)
-    panel_by_category(fig.add_subplot(gs[1, 0]), df)
-    panel_monthly_miles(fig.add_subplot(gs[1, 1]), df)
-    panel_oil(fig.add_subplot(gs[2, 0]), df)
-    panel_cost_per_mile(fig.add_subplot(gs[2, 1]), df)
-    panel_price_per_gallon(fig.add_subplot(gs[3, 0]), df)
-    panel_mpg(fig.add_subplot(gs[3, 1]), df)
+    full = FIG_W - 2 * MARGIN
+    half = (full - GUTTER) / 2
+    right = MARGIN + half + GUTTER
+    tops = []
+    top = KPI_TOP + KPI_H + GUTTER
+    for h in ROW_H:
+        tops.append(top)
+        top += h + GUTTER
 
-    gal = df.loc[df["Gallons"].notna(), "Date"]
-    gal_note = ("gallons logged from {:%b %Y}".format(gal.min())
-                if len(gal) else "no gallons logged yet")
-    fig.text(0.06, 0.18 / FIG_H,
-             "Source: Car_Expenses.xlsx  \u00b7  {} entries, {} to {}  \u00b7  "
-             "gas logged from Feb 2026 onward  \u00b7  {}".format(
-                 len(df), df["Date"].min().date(), df["Date"].max().date(), gal_note),
-             fontsize=7.5, color=INK_MUTED)
+    panel_cumulative(chart_card(fig, MARGIN, tops[0], full, ROW_H[0], foot=0.62), df)
+    panel_by_category(chart_card(fig, MARGIN, tops[1], half, ROW_H[1], head=1.1), df)
+    panel_monthly_miles(chart_card(fig, right, tops[1], half, ROW_H[1], head=1.1), df)
+    panel_oil(chart_card(fig, MARGIN, tops[2], half, ROW_H[2], head=0.8, left=1.15), df)
+    panel_cost_per_mile(chart_card(fig, right, tops[2], half, ROW_H[2], foot=0.62), df)
+    panel_price_per_gallon(chart_card(fig, MARGIN, tops[3], half, ROW_H[3]), df)
+    panel_mpg(chart_card(fig, right, tops[3], half, ROW_H[3]), df)
 
-    fig.savefig(OUT_PNG, dpi=144, facecolor=SURFACE)
+    fig_text(fig, MARGIN, FIG_H - 0.25,
+             "Source: Car_Expenses.xlsx, {} entries".format(len(df)),
+             fontsize=8.5, color=INK_MUTED)
+
+    fig.savefig(OUT_PNG, dpi=144, facecolor=PAGE)
     print("wrote", OUT_PNG)
     table_view(df)
     if SHOW:
