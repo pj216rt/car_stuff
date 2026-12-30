@@ -30,9 +30,11 @@ WORKBOOK = HERE / "Car_Expenses.xlsx"
 OUT_PNG = HERE / "dashboard.png"
 SHOW = "--no-show" not in sys.argv
 
-# Gas was not logged until 2026-02. Any cost/mile number spanning the earlier
-# years is therefore missing its largest component; panels that would imply
-# otherwise get shaded or labelled rather than quietly averaged.
+# Gas was not logged consistently until 2026-02. A few 2021-22 fill-ups were
+# recovered from old card statements, but they are incomplete. Any cost/mile
+# number spanning the earlier years is therefore missing much of its largest
+# component; panels that would imply otherwise get shaded or labelled rather
+# than quietly averaged.
 FUEL_TRACKING_BEGINS = pd.Timestamp("2026-02-01")
 
 # 2022-04-27 reads 67,091 but is bracketed by 64,225 (Jun 2022) and 66,958
@@ -284,7 +286,7 @@ def panel_cumulative(ax, df):
     """Headline: running cost accumulating over mileage, the full history."""
     d = df[~df["IsPurchase"]].dropna(subset=["Odo"])
     shade_unlogged_fuel(ax, d)
-    ax.text(d["Odo"].min() + 700, d["CumRunning"].max() * 1.04, "Gas not logged",
+    ax.text(d["Odo"].min() + 700, d["CumRunning"].max() * 1.04, "Gas mostly not logged",
             fontsize=9, color=INK_MUTED, va="top")
 
     ax.plot(arr(d["Odo"]), arr(d["CumRunning"]), color=S1_BLUE, linewidth=2,
@@ -316,7 +318,7 @@ def panel_cumulative(ax, df):
     heading(ax, "The biggest bill, ${:,.0f}, is {:.0%} of all running costs".format(
                 top, top / d["Amount"].sum()),
             "Cumulative spend, purchase excluded. Costs in the shaded stretch are "
-            "understated because gas was not logged.")
+            "understated because most gas was not logged.")
     ax.set_xlabel("Odometer (miles)", fontsize=9, color=INK_2)
     ax.xaxis.set_major_formatter(thousands)
     ax.yaxis.set_major_formatter(dollars)
@@ -346,7 +348,7 @@ def panel_by_category(ax, df):
     latest = piv.iloc[-1]
     heading(ax, "{} is {:.0%} of {} spending".format(
                 latest.idxmax(), latest.max() / latest.sum(), piv.index[-1]),
-            "Spend per year, purchase excluded. Gas was logged only from {:%b %Y}, so "
+            "Spend per year, purchase excluded. Gas is mostly missing before {:%b %Y}, so "
             "earlier years look cheaper.".format(FUEL_TRACKING_BEGINS))
     ax.yaxis.set_major_formatter(dollars)
     legend_row(ax, ncol=len(CAT_ORDER))
@@ -450,9 +452,10 @@ def panel_cost_per_mile(ax, df):
     nonfuel = d["Amount"].where(d["Group"] != "Gas", 0).fillna(0).cumsum() / d["MilesOwned"]
     shade_unlogged_fuel(ax, d)
 
-    # Before fuel was logged the two series are identical by construction, so
-    # draw the blue line only where it actually diverges.
-    split = d["Date"] >= FUEL_TRACKING_BEGINS
+    # Before the first gas entry the two series are identical by construction,
+    # so draw the blue line only from the entry just before they diverge.
+    has_gas = (d["Group"] == "Gas").cumsum() > 0
+    split = has_gas | has_gas.shift(-1, fill_value=False)
     ax.plot(arr(d.loc[split, "Odo"]), arr(allin[split]), color=S1_BLUE,
             linewidth=2, zorder=4)
     ax.plot(arr(d["Odo"]), arr(nonfuel), color=S2_ORANGE, linewidth=2, zorder=3)
@@ -470,12 +473,12 @@ def panel_cost_per_mile(ax, df):
     ax.set_xlim(lo - (end - lo) * 0.02, end + (end - lo) * 0.17)
     ax.set_ylim(0, max(allin.max(), nonfuel.max()) * 1.12)
     ax.set_xticks([t for t in range(0, int(end) + 1, 10000) if t >= lo])
-    ax.text(lo + 700, ax.get_ylim()[1] * 0.97, "Gas not logged",
+    ax.text(lo + 700, ax.get_ylim()[1] * 0.97, "Gas mostly not logged",
             fontsize=9, color=INK_MUTED, va="top")
     heading(ax, "Logged gas lifts cost per mile from ${:.3f} to ${:.3f}".format(
                 nonfuel.iloc[-1], allin.iloc[-1]),
             "Total spend so far / miles owned, purchase excluded. True cost is higher: "
-            "early gas is missing.")
+            "most early gas is missing.")
     ax.set_xlabel("Odometer (miles)", fontsize=9, color=INK_2)
     ax.xaxis.set_major_formatter(thousands)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: "${:.2f}".format(v)))
