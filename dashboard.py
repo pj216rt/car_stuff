@@ -30,11 +30,15 @@ WORKBOOK = HERE / "Car_Expenses.xlsx"
 OUT_PNG = HERE / "dashboard.png"
 SHOW = "--no-show" not in sys.argv
 
-# Gas was not logged consistently until 2026-02. A few 2021-22 fill-ups were
-# recovered from old card statements, but they are incomplete. Any cost/mile
-# number spanning the earlier years is therefore missing much of its largest
-# component; panels that would imply otherwise get shaded or labelled rather
-# than quietly averaged.
+# No gas at all was logged before 2021-08, so cost/mile numbers covering that
+# stretch are missing their largest component; the panels shade and label it
+# rather than quietly averaging.
+GAS_LOG_BEGINS = pd.Timestamp("2021-08-01")
+
+# From 2021-08 to 2026-01 gas was recovered from card statements: mostly there,
+# but some fill-ups are missing and there is no odometer reading at each one.
+# From 2026-02 fill-ups were logged as they happened, with the odometer, so
+# mileage pace is only measured from here.
 FUEL_TRACKING_BEGINS = pd.Timestamp("2026-02-01")
 
 # 2022-04-27 reads 67,091 but is bracketed by 64,225 (Jun 2022) and 66,958
@@ -76,12 +80,15 @@ S2_ORANGE = "#eb6834"
 S3_AQUA = "#1baf7a"
 S4_YELLOW = "#eda100"
 S5_MAGENTA = "#e87ba4"
+S6_GREEN = "#008300"
 DEEMPHASIS = "#bdbcb6"
 NEUTRAL = "#77766f"  # dark enough to carry white value labels
 CRITICAL = "#e34948"
 
-CAT_ORDER = ["Gas", "Oil Change", "Repair & Maintenance", "Car Wash", "Registration"]
-CAT_COLOR = dict(zip(CAT_ORDER, [S1_BLUE, S2_ORANGE, S3_AQUA, S4_YELLOW, S5_MAGENTA]))
+CAT_ORDER = ["Gas", "Oil Change", "Repair & Maintenance", "Car Wash", "Registration",
+             "Parking"]
+CAT_COLOR = dict(zip(CAT_ORDER, [S1_BLUE, S2_ORANGE, S3_AQUA, S4_YELLOW, S5_MAGENTA,
+                                S6_GREEN]))
 
 # The sheet spells the same idea several ways; fold them to one label each.
 CAT_MAP = {
@@ -94,6 +101,7 @@ CAT_MAP = {
     "Tire Rotation": "Repair & Maintenance",
     "Car Wash": "Car Wash",
     "Registration": "Registration",
+    "Parking": "Parking",
     "Purchase": "Purchase",
 }
 
@@ -277,7 +285,7 @@ def backing(pad=1.5):
 # ---------------------------------------------------------------- panels
 
 def shade_unlogged_fuel(ax, d):
-    pre = d[d["Date"] < FUEL_TRACKING_BEGINS]
+    pre = d[d["Date"] < GAS_LOG_BEGINS]
     if len(pre):
         ax.axvspan(d["Odo"].min(), pre["Odo"].max(), color=SHADE, linewidth=0, zorder=0)
 
@@ -286,7 +294,7 @@ def panel_cumulative(ax, df):
     """Headline: running cost accumulating over mileage, the full history."""
     d = df[~df["IsPurchase"]].dropna(subset=["Odo"])
     shade_unlogged_fuel(ax, d)
-    ax.text(d["Odo"].min() + 700, d["CumRunning"].max() * 1.04, "Gas mostly not logged",
+    ax.text(d["Odo"].min() + 700, d["CumRunning"].max() * 1.04, "No gas logged",
             fontsize=9, color=INK_MUTED, va="top")
 
     ax.plot(arr(d["Odo"]), arr(d["CumRunning"]), color=S1_BLUE, linewidth=2,
@@ -317,8 +325,8 @@ def panel_cumulative(ax, df):
     top = d["Amount"].max()
     heading(ax, "The biggest bill, ${:,.0f}, is {:.0%} of all running costs".format(
                 top, top / d["Amount"].sum()),
-            "Cumulative spend, purchase excluded. Costs in the shaded stretch are "
-            "understated because most gas was not logged.")
+            "Cumulative spend, purchase excluded. No gas was logged in the shaded "
+            "stretch, and some later fill-ups are missing.")
     ax.set_xlabel("Odometer (miles)", fontsize=9, color=INK_2)
     ax.xaxis.set_major_formatter(thousands)
     ax.yaxis.set_major_formatter(dollars)
@@ -348,8 +356,8 @@ def panel_by_category(ax, df):
     latest = piv.iloc[-1]
     heading(ax, "{} is {:.0%} of {} spending".format(
                 latest.idxmax(), latest.max() / latest.sum(), piv.index[-1]),
-            "Spend per year, purchase excluded. Gas is mostly missing before {:%b %Y}, so "
-            "earlier years look cheaper.".format(FUEL_TRACKING_BEGINS))
+            "Spend per year, purchase excluded. No gas was logged before {:%b %Y}, and "
+            "some is missing since.".format(GAS_LOG_BEGINS))
     ax.yaxis.set_major_formatter(dollars)
     legend_row(ax, ncol=len(CAT_ORDER))
 
@@ -473,12 +481,12 @@ def panel_cost_per_mile(ax, df):
     ax.set_xlim(lo - (end - lo) * 0.02, end + (end - lo) * 0.17)
     ax.set_ylim(0, max(allin.max(), nonfuel.max()) * 1.12)
     ax.set_xticks([t for t in range(0, int(end) + 1, 10000) if t >= lo])
-    ax.text(lo + 700, ax.get_ylim()[1] * 0.97, "Gas mostly not logged",
+    ax.text(lo + 700, ax.get_ylim()[1] * 0.97, "No gas logged",
             fontsize=9, color=INK_MUTED, va="top")
     heading(ax, "Logged gas lifts cost per mile from ${:.3f} to ${:.3f}".format(
                 nonfuel.iloc[-1], allin.iloc[-1]),
             "Total spend so far / miles owned, purchase excluded. True cost is higher: "
-            "most early gas is missing.")
+            "some gas is missing.")
     ax.set_xlabel("Odometer (miles)", fontsize=9, color=INK_2)
     ax.xaxis.set_major_formatter(thousands)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: "${:.2f}".format(v)))
